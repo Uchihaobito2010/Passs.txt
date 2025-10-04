@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+import requests
+import sys
+import getpass
+import time
+
+# ====== CONFIG ======
+PASSWORD_URL = "https://raw.githubusercontent.com/USERNAME/REPO/BRANCH/path/to/password.txt"
+HTTP_TIMEOUT = 6         # seconds for requests.get
+RETRY_DELAY = 2          # seconds between retries when fetch fails
+MAX_FETCH_RETRIES = 3    # how many times to retry fetching before exit
+# =====================
+
+# ANSI colours (terminal)
+Y = "\033[1;33m"  # yellow/bold
+G = "\033[1;32m"  # green/bold
+R = "\033[1;31m"  # red/bold
+C = "\033[1;36m"  # cyan
+M = "\033[1;35m"  # magenta
+N = "\033[0m"     # reset
+
+def fetch_remote_password():
+    """
+    Fetch password from remote raw URL. Returns string password (stripped)
+    or raises RuntimeError on repeated failures.
+    """
+    last_err = None
+    for attempt in range(1, MAX_FETCH_RETRIES + 1):
+        try:
+            resp = requests.get(PASSWORD_URL, timeout=HTTP_TIMEOUT)
+            if resp.status_code == 200:
+                return resp.text.strip()
+            else:
+                last_err = f"HTTP {resp.status_code}"
+        except Exception as e:
+            last_err = str(e)
+        # retry after short delay
+        print(f"{Y}[!] Fetch attempt {attempt} failed: {last_err}{N}")
+        if attempt < MAX_FETCH_RETRIES:
+            time.sleep(RETRY_DELAY)
+    raise RuntimeError(f"Failed to fetch remote password after {MAX_FETCH_RETRIES} tries: {last_err}")
+
+def pass_check():
+    """
+    Ask user for password and compare with remote value fetched live.
+    Fetch is done each time the function runs, so remote changes are respected.
+    """
+    try:
+        remote_pw = fetch_remote_password()
+    except RuntimeError as e:
+        print(f"{R}❌ {e}{N}")
+        sys.exit(1)
+
+    try:
+        user_pw = getpass.getpass(f"{C}🔑 Enter password: {N}")
+    except KeyboardInterrupt:
+        print(f"\n{R}✋ Cancelled by user{N}")
+        sys.exit(1)
+
+    if user_pw != remote_pw:
+        print(f"{R}❌ Invalid password! Access denied.{N}")
+        return False
+    else:
+        print(f"{G}✅ Password correct! Access granted.{N}")
+        return True
+
+def monitor_remote_change(poll_interval=5):
+    """
+    Monitor the remote password file for changes.
+    Prints a notification when content changes.
+    This runs in the foreground (no background threads) and can be stopped with Ctrl-C.
+    """
+    print(f"{M}⏱ Starting monitor mode — polling every {poll_interval}s. Ctrl-C to stop.{N}")
+    try:
+        last = fetch_remote_password()
+        print(f"{G}Initial remote password fetched (hidden).{N}")
+    except RuntimeError as e:
+        print(f"{R}❌ Cannot start monitor: {e}{N}")
+        return
+
+    while True:
+        try:
+            time.sleep(poll_interval)
+            try:
+                current = fetch_remote_password()
+            except RuntimeError as e:
+                print(f"{Y}[!] Fetch error while monitoring: {e}{N}")
+                continue
+
+            if current != last:
+                print(f"{G}🔔 Remote password CHANGED! New value will be used on next check.{N}")
+                last = current
+            else:
+                # small heartbeat - optional, comment out if noisy
+                print(f"{C}[i] No change (checked at {time.strftime('%H:%M:%S')}){N}")
+        except KeyboardInterrupt:
+            print(f"\n{M}Stopping monitor.{N}")
+            break
+
+def main_menu():
+    banner = f"""
+{Y}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{N}
+{M}   Live Password Checker — Remote (GitHub) Mode{N}
+{Y}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{N}
+"""
+    print(banner)
+    while True:
+        print(f"""
+{C}1.{N} Check password now (will fetch latest from remote)
+{C}2.{N} Enter loop (try until correct)
+{C}3.{N} Monitor remote password for changes (poll mode)
+{C}4.{N} Exit
+""")
+        choice = input(f"{C}Choose: {N}").strip()
+        if choice == "1":
+            pass_check()
+            print()  # spacing
+        elif choice == "2":
+            # tries in a loop until password correct or user cancels
+            print(f"{M}Press Ctrl-C to stop trying.{N}")
+            try:
+                while True:
+                    ok = pass_check()
+                    if ok:
+                        print(f"{G}🚀 Tool is running...{N}")
+                        break
+                    else:
+                        print(f"{Y}Try again or Ctrl-C to stop.{N}")
+            except KeyboardInterrupt:
+                print(f"\n{M}Stopped by user.{N}")
+        elif choice == "3":
+            try:
+                interval = input(f"{C}Poll interval seconds (default 5): {N}").strip()
+                interval_val = int(interval) if interval else 5
+            except ValueError:
+                interval_val = 5
+            monitor_remote_change(poll_interval=interval_val)
+        elif choice == "4":
+            print(f"{M}Bye.{N}")
+            sys.exit(0)
+        else:
+            print(f"{R}❌ Invalid choice{N}")
+
+if __name__ == "__main__":
+    main_menu()
